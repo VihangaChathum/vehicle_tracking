@@ -210,6 +210,8 @@ kbd{font:600 12px ui-monospace,Consolas,monospace;background:#eef1ed;border:1px 
 .auto-preview canvas{position:absolute;inset:0;width:100%;height:100%}
 #autoLine{touch-action:none;cursor:crosshair}
 #autoSeek{width:100%;padding:0}
+#autoLineHelp{font-weight:600}
+#autoDirections [aria-pressed="true"]{background:#215c40;color:#fff;border-color:#215c40}
 #autoReview{overflow:auto;max-height:28vh}
 #autoReview table{width:100%;border-collapse:collapse}
 #autoReview th,#autoReview td{padding:5px;text-align:left;border-bottom:1px solid #e1e9e3}
@@ -396,16 +398,25 @@ kbd{font:600 12px ui-monospace,Consolas,monospace;background:#eef1ed;border:1px 
   <label>Scan <select id="autoScope"><option value="clip">Current video</option><option value="folder">All videos loaded for this camera</option></select></label>
   <label>Custom vehicle detector (optional) <input id="autoModel" type="file" accept=".tflite"></label>
  </div>
- <p class="muted">The built-in model can suggest Motor bike and Car / jeep / pickup. Check other detections against your survey categories. A compatible MediaPipe .tflite detector can use your exact category names. Model downloads need internet access. Video is processed in this browser.</p>
- <div class="auto-preview"><video id="autoVideo" muted playsinline></video><canvas id="autoLine" aria-label="Counting line and incoming direction"></canvas></div>
+ <p class="muted">The built-in detector suggests Motor bike and Car/Jeep/Pickup. During review, select any of the ten survey categories and add vehicles the detector missed. Automatic suggestions for all ten require a compatible .tflite detector trained with those labels. Video is processed in this browser.</p>
+ <div id="autoDirections" class="auto-row">
+  <span>Incoming vehicles move toward</span>
+  <button class="btn small" data-direction="down" type="button" aria-pressed="false">↓ Bottom</button>
+  <button class="btn small" data-direction="up" type="button" aria-pressed="false">↑ Top</button>
+  <button class="btn small" data-direction="left" type="button" aria-pressed="false">← Left</button>
+  <button class="btn small" data-direction="right" type="button" aria-pressed="false">→ Right</button>
+  <button class="btn small" id="autoReset" type="button">Draw my own line</button>
+ </div>
+ <p id="autoLineHelp" aria-live="polite"></p>
+ <div class="auto-preview"><video id="autoVideo" preload="auto" muted playsinline></video><canvas id="autoLine" aria-label="Counting line and incoming direction"></canvas></div>
  <input id="autoSeek" type="range" min="0" max="0" value="0" step="0.01" aria-label="Preview time">
- <p id="autoLineHelp"></p>
+ <p id="autoPreviewTime" class="muted"></p>
  <div id="autoClipSetup" class="auto-row">
-  <button class="btn small" id="autoReset" type="button">Redraw line</button>
   <label>CCTV start date <input id="autoDate" type="date"></label>
   <label>CCTV start time <input id="autoTime" type="text" placeholder="HH:MM:SS" inputmode="numeric" size="9"></label>
  </div>
  <div id="autoReview" hidden></div>
+ <button class="btn small" id="autoAddMissed" type="button" hidden>Add incoming vehicle at preview time</button>
  <p id="autoStatus" role="status" aria-live="polite"></p>
  <div class="auto-row">
   <button class="btn pri" id="autoScan" type="button">Scan video</button>
@@ -1165,8 +1176,14 @@ $("bFinish").onclick=async()=>{
 /* ======================================================= automatic incoming counting */
 const AUTO_SAMPLE = 0.125;
 const AUTO_TASKS = "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.21";
-const AUTO_DEFAULT_MODEL = "https://storage.googleapis.com/mediapipe-models/object_detector/efficientdet_lite0/float32/1/efficientdet_lite0.tflite";
+const AUTO_DEFAULT_MODEL = "https://storage.googleapis.com/mediapipe-tasks/object_detector/efficientdet_lite0_uint8.tflite";
 const AUTO_DEFAULT_LABELS = ["motorcycle", "car", "bus", "truck"];
+const AUTO_DIRECTIONS = {
+  down:[[0,0.5],[1,0.5],[0.5,0.75]],
+  up:[[0,0.5],[1,0.5],[0.5,0.25]],
+  left:[[0.5,0],[0.5,1],[0.25,0.5]],
+  right:[[0.5,0],[0.5,1],[0.75,0.5]]
+};
 const autoDialog = $("autoCountDialog"), autoVideo = $("autoVideo"), autoCanvas = $("autoLine");
 let autoRun = null;
 
@@ -1299,14 +1316,21 @@ function autoDraw(box) {
 }
 function autoUpdateLine() {
   const instructions=[
-    "Click the first end of the counting line across the road.",
-    "Click the other end of the line.",
-    "Click the side vehicles move toward when coming in.",
-    "The green arrow shows the incoming direction. Confirm the CCTV start time before scanning."
+    "Choose a direction above, or click the first end of your own counting line on the preview.",
+    "Click the other end of your counting line on the preview.",
+    "Click the side of the line that incoming vehicles move toward.",
+    "Check that the yellow line crosses the incoming lanes and the green arrow points with traffic. Then click Scan video."
   ];
   $("autoLineHelp").textContent=instructions[autoRun.points.length];
-  $("autoScan").disabled=autoRun.points.length!==3;
+  for(const button of $("autoDirections").querySelectorAll("[data-direction]")) {
+    button.setAttribute("aria-pressed",String(button.dataset.direction===autoRun.direction));
+  }
   autoDraw();
+}
+function autoUpdatePreviewTime() {
+  const start=parseClock($("autoTime").value);
+  const time=autoVideo.currentTime;
+  $("autoPreviewTime").textContent="Video "+dur(time)+(start==null?"":" · CCTV "+hms(start+time));
 }
 async function autoLoadClip(item) {
   const run=autoRun;
@@ -1314,12 +1338,15 @@ async function autoLoadClip(item) {
   run.results=null;
   run.loaded=false;
   run.busy=true;
+  $("autoDirections").hidden=true;
+  $("autoPreviewTime").textContent="";
   $("autoScan").hidden=false;
   $("autoScan").disabled=true;
   $("autoClipSetup").hidden=false;
   $("autoReview").hidden=true;
   $("autoReview").replaceChildren();
   $("autoAdd").hidden=true;
+  $("autoAddMissed").hidden=true;
   $("autoSkip").hidden=!run.queue.length;
   $("autoSeek").disabled=true;
   $("autoStatus").textContent="Opening "+item.name+"…";
@@ -1331,7 +1358,10 @@ async function autoLoadClip(item) {
   autoCanvas.width=autoVideo.videoWidth;
   autoCanvas.height=autoVideo.videoHeight;
   const aspect=autoVideo.videoWidth/autoVideo.videoHeight;
-  if(run.aspect&&Math.abs(aspect/run.aspect-1)>0.01) run.points=[];
+  if(run.aspect&&Math.abs(aspect/run.aspect-1)>0.01) {
+    run.points=[];
+    run.direction=null;
+  }
   run.aspect=aspect;
   $("autoSeek").max=Math.max(0,autoVideo.duration-0.01);
   $("autoSeek").value=0;
@@ -1342,9 +1372,12 @@ async function autoLoadClip(item) {
   $("autoStatus").textContent=item.name;
   run.loaded=true;
   run.busy=false;
+  $("autoDirections").hidden=false;
+  $("autoScan").disabled=false;
   $("autoClose").disabled=false;
   $("autoSeek").disabled=false;
   autoUpdateLine();
+  autoUpdatePreviewTime();
 }
 async function autoNext() {
   const run=autoRun;
@@ -1353,6 +1386,7 @@ async function autoNext() {
     $("autoScan").hidden=true;
     $("autoSkip").hidden=true;
     $("autoAdd").hidden=true;
+    $("autoAddMissed").hidden=true;
     $("autoReview").hidden=true;
     $("autoLineHelp").textContent="";
     run.finished=true;
@@ -1385,17 +1419,60 @@ function autoPredictions(detector,custom) {
     return [{label,score:category.score,box,w:box.width,x:box.originX+box.width/2,y:box.originY+box.height}];
   });
 }
+async function autoDownloadModel(signal) {
+  const response=await fetch(AUTO_DEFAULT_MODEL,{signal});
+  if(!response.ok) throw new Error("Vehicle model download failed (HTTP "+response.status+").");
+  const reader=response.body.getReader();
+  const size=Number(response.headers.get("Content-Length"));
+  const chunks=[];
+  let received=0, lastUpdate=-1;
+  while(true) {
+    const {done,value}=await reader.read();
+    if(done) break;
+    chunks.push(value);
+    received+=value.byteLength;
+    const progress=Math.floor(received/262144);
+    if(progress!==lastUpdate) {
+      const megabytes=bytes=>(bytes/1000000).toFixed(1)+" MB";
+      $("autoStatus").textContent="Downloading vehicle model · "+megabytes(received)+(size?" of "+megabytes(size):"");
+      lastUpdate=progress;
+    }
+  }
+  return new Blob(chunks).arrayBuffer();
+}
 async function autoDetector(run) {
   if(run.detector) return run.detector;
-  const {FilesetResolver,ObjectDetector}=await import(AUTO_TASKS+"/vision_bundle.mjs");
-  const runtime=await FilesetResolver.forVisionTasks(AUTO_TASKS+"/wasm");
-  const baseOptions=run.model
-    ? {modelAssetBuffer:new Uint8Array(await run.model.arrayBuffer())}
-    : {modelAssetPath:AUTO_DEFAULT_MODEL};
-  run.detector=await ObjectDetector.createFromOptions(runtime,{
-    baseOptions,runningMode:"IMAGE",scoreThreshold:0.35,maxResults:75
+  const download=new AbortController();
+  const loading=(async()=>{
+    const [tasks,buffer]=await Promise.all([
+      import(AUTO_TASKS+"/vision_bundle.mjs"),
+      run.model?run.model.arrayBuffer():autoDownloadModel(download.signal)
+    ]);
+    const {FilesetResolver,ObjectDetector}=tasks;
+    const runtime=await FilesetResolver.forVisionTasks(AUTO_TASKS+"/wasm");
+    if(download.signal.aborted) throw download.signal.reason;
+    $("autoStatus").textContent="Starting the browser detector · the first scan may take a few minutes.";
+    return ObjectDetector.createFromOptions(runtime,{
+      baseOptions:{modelAssetBuffer:new Uint8Array(buffer)},
+      runningMode:"IMAGE",scoreThreshold:0.35,maxResults:75
+    });
+  })();
+  let timer;
+  const deadline=new Promise((_,reject)=>{
+    timer=setTimeout(()=>reject(new Error("The vehicle detector took too long to load.")),180000);
+    run.cancelLoading=()=>reject(new Error("Scan cancelled."));
   });
-  return run.detector;
+  try {
+    run.detector=await Promise.race([loading,deadline]);
+    return run.detector;
+  } catch(error) {
+    download.abort();
+    loading.then(detector=>detector.close(),()=>{});
+    throw error;
+  } finally {
+    clearTimeout(timer);
+    run.cancelLoading=null;
+  }
 }
 function autoTiming(run) {
   const date=$("autoDate").value, time=parseClock($("autoTime").value);
@@ -1418,7 +1495,12 @@ function autoTiming(run) {
 }
 async function autoScanVideo() {
   const run=autoRun;
-  if(run.busy||!run.loaded||run.finished||run.points.length!==3) return;
+  if(run.busy||!run.loaded||run.finished) return;
+  if(run.points.length!==3) {
+    $("autoStatus").textContent="Set the incoming direction before scanning. "+$("autoLineHelp").textContent;
+    $("autoDirections").querySelector("button").focus();
+    return;
+  }
   try { run.timing=autoTiming(run); }
   catch(error) { $("autoStatus").textContent=error.message; return; }
   if(!run.started) {
@@ -1433,6 +1515,7 @@ async function autoScanVideo() {
   $("autoSkip").disabled=true;
   $("autoSeek").disabled=true;
   $("autoClipSetup").hidden=true;
+  $("autoDirections").hidden=true;
   $("autoClose").textContent="Cancel scan";
   $("autoStatus").textContent="Loading vehicle detector…";
   try {
@@ -1469,7 +1552,8 @@ async function autoScanVideo() {
       autoRenderReview();
     }
   } catch(error) {
-    $("autoStatus").textContent="Scan stopped: "+error.message+" Check that the browser can reach the detector download, or retry with a compatible model.";
+    $("autoStatus").textContent=run.cancel?"Scan cancelled. Start again to scan this video."
+      :"Scan stopped: "+error.message+" Check your internet connection and retry. If you selected a custom model, check that it is compatible.";
     if(!run.detector&&run.saved===0) {
       run.started=false;
       $("autoSettings").hidden=false;
@@ -1480,19 +1564,24 @@ async function autoScanVideo() {
     $("autoSkip").disabled=false;
     $("autoSeek").disabled=false;
     $("autoClose").textContent="Close";
-    if(!run.results) $("autoClipSetup").hidden=false;
+    if(!run.results) {
+      $("autoClipSetup").hidden=false;
+      $("autoDirections").hidden=false;
+    }
   }
 }
-function autoRenderReview() {
+function autoRenderReview(newResult) {
   const run=autoRun, review=$("autoReview");
   $("autoScan").hidden=true;
   $("autoAdd").hidden=false;
+  $("autoAddMissed").hidden=false;
   $("autoSkip").hidden=!run.queue.length;
   $("autoLineHelp").textContent="Use View to check a crossing. Choose its survey category or exclude it.";
   review.hidden=false;
   const table=document.createElement("table");
   table.innerHTML="<thead><tr><th>CCTV time</th><th>Detected as</th><th>Survey category</th><th>Footage</th></tr></thead>";
   const body=table.createTBody();
+  let newCategory;
   for(const result of run.results) {
     const row=body.insertRow();
     row.insertCell().textContent=hms(result.clock);
@@ -1503,6 +1592,7 @@ function autoRenderReview() {
     for(const code of TALLY_ORDER) category.add(new Option(CATS[code-1].name,String(code)));
     category.add(new Option("Exclude from tally","-1"));
     category.value=String(result.cat);
+    if(result===newResult) newCategory=category;
     category.onchange=()=>{
       result.cat=Number(category.value);
       updateStatus();
@@ -1516,7 +1606,10 @@ function autoRenderReview() {
       $("autoSeek").value=result.frame;
       try {
         await autoSeekTo(result.frame);
-        if(autoRun===run&&run.results?.includes(result)) autoDraw(result.box);
+        if(autoRun===run&&run.results?.includes(result)) {
+          autoDraw(result.box);
+          autoUpdatePreviewTime();
+        }
       } catch(error) {
         if(autoRun===run) $("autoStatus").textContent=error.message;
       }
@@ -1526,17 +1619,20 @@ function autoRenderReview() {
   review.replaceChildren(table);
   function updateStatus() {
     const pending=run.results.filter(result=>result.cat===0).length;
+    const selected=run.results.filter(result=>result.cat>0).length;
     $("autoAdd").disabled=pending>0;
-    $("autoStatus").textContent=run.item.name+" · "+run.results.length+" incoming crossings found"
-      +(pending?" · "+pending+" need a category":" · Ready to save");
+    $("autoStatus").textContent=run.item.name+" · "+selected+" selected for the tally"
+      +(pending?" · "+pending+" need a category":"");
   }
   updateStatus();
+  if(newCategory) newCategory.focus();
 }
 async function autoSaveClip() {
   const run=autoRun;
   if(!run.results||run.busy||run.results.some(result=>result.cat===0)) return;
   run.busy=true;
   $("autoAdd").disabled=true;
+  $("autoAddMissed").disabled=true;
   $("autoSkip").disabled=true;
   $("autoClose").disabled=true;
   const name=run.item.name, wall=Date.now();
@@ -1548,7 +1644,8 @@ async function autoSaveClip() {
     const seq=++session.seq;
     return {id:S.id+"-"+String(seq).padStart(5,"0"),seq,vfile:keyOf(run.cam,name),
       vt:+result.time.toFixed(2),clock:Math.floor(result.clock),interval:intervalOf(result.clock),
-      cat:result.cat,status:"Valid",flag:"Auto",edited:"",note:"Incoming crossing. Detector: "+result.label,
+      cat:result.cat,status:"Valid",flag:result.manual?"Inserted":"Auto",edited:"",
+      note:result.manual?"Missed incoming vehicle added during scan review":"Incoming crossing. Detector: "+result.label,
       wall,cam:CAMSHORT[run.cam]};
   });
   try {
@@ -1568,6 +1665,7 @@ async function autoSaveClip() {
   } catch(error) {
     run.busy=false;
     $("autoAdd").disabled=false;
+    $("autoAddMissed").disabled=false;
     $("autoSkip").disabled=false;
     $("autoClose").disabled=false;
     $("autoStatus").textContent="Could not save this clip. Check for another open copy of the counter, then retry.";
@@ -1586,6 +1684,7 @@ async function autoSaveClip() {
   run.total+=events.length;
   run.busy=false;
   $("autoSkip").disabled=false;
+  $("autoAddMissed").disabled=false;
   $("autoClose").disabled=false;
   await autoNext();
 }
@@ -1625,10 +1724,23 @@ autoCanvas.onclick=event=>{
   run.points.push(point);
   autoUpdateLine();
 };
+$("autoDirections").onclick=event=>{
+  const direction=event.target.dataset.direction;
+  if(!direction||!autoRun.loaded||autoRun.busy) return;
+  autoRun.direction=direction;
+  autoRun.points=AUTO_DIRECTIONS[direction].map(([x,y])=>({x,y}));
+  autoUpdateLine();
+  $("autoStatus").textContent=autoRun.item.name;
+};
 $("autoReset").onclick=()=>{
+  autoRun.direction=null;
   autoRun.points=[];
   autoUpdateLine();
 };
+$("autoTime").oninput=autoUpdatePreviewTime;
+autoVideo.addEventListener("seeked",()=>{
+  if(autoRun?.loaded&&!autoRun.busy) autoUpdatePreviewTime();
+});
 $("autoSeek").oninput=()=>{
   if(!autoRun||autoRun.busy) return;
   autoVideo.currentTime=Number($("autoSeek").value);
@@ -1636,6 +1748,19 @@ $("autoSeek").oninput=()=>{
 };
 $("autoScan").onclick=autoScanVideo;
 $("autoAdd").onclick=autoSaveClip;
+$("autoAddMissed").onclick=()=>{
+  const run=autoRun;
+  if(!run.results||run.busy||autoVideo.seeking) return;
+  const time=autoVideo.currentTime, clock=run.timing.offset+time;
+  if(clock<0||clock>=86400||camAt(clock)!==run.cam) {
+    $("autoStatus").textContent="Move the preview to a time within this camera's survey schedule.";
+    return;
+  }
+  const result={time,frame:time,clock,cat:0,label:"Added from footage",manual:true};
+  run.results.push(result);
+  run.results.sort((a,b)=>a.clock-b.clock);
+  autoRenderReview(result);
+};
 $("autoSkip").onclick=async()=>{
   if(autoRun.busy) return;
   if(!autoRun.started) {
@@ -1648,7 +1773,10 @@ $("autoSkip").onclick=async()=>{
   await autoNext();
 };
 $("autoClose").onclick=()=>{
-  if(autoRun.busy) autoRun.cancel=true;
+  if(autoRun.busy) {
+    autoRun.cancel=true;
+    autoRun.cancelLoading?.();
+  }
   else autoClose();
 };
 autoDialog.oncancel=event=>{
